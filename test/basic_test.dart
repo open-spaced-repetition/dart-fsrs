@@ -715,6 +715,62 @@ void main() {
       }
     });
 
+    test('test_same_day_hard_review_does_not_decrease_stability', () async {
+      // Same-day second review rated Hard must not decrease stability:
+      // the short-term stability increase is floored at 1.0 for rating >= Hard.
+      final scheduler = Scheduler(learningSteps: const []);
+      final reviewDateTime = DateTime.utc(2026, 1, 1);
+      var card = await Card.create();
+      (card: card, reviewLog: _) = scheduler.reviewCard(card, Rating.good,
+          reviewDateTime: reviewDateTime);
+      final previousStability = card.stability!;
+
+      (card: card, reviewLog: _) = scheduler.reviewCard(card, Rating.hard,
+          reviewDateTime: reviewDateTime.add(const Duration(minutes: 1)));
+
+      expect(card.stability, previousStability);
+      expect(card.stability, greaterThanOrEqualTo(previousStability));
+    });
+
+    test('test_same_day_hard_after_easy_keeps_stability_c11', () async {
+      // C11: easy@2026-03-02T10:00Z -> hard@2026-03-02T12:00Z (same day, review
+      // state). S must hold at the initial Easy stability 16.1507 (floor
+      // semantics), not drop to ~6.55 as in the unfixed short-term update.
+      final scheduler = Scheduler(learningSteps: const []);
+      final reviewDateTime = DateTime.utc(2026, 3, 2, 10);
+      var card = await Card.create();
+      (card: card, reviewLog: _) = scheduler.reviewCard(card, Rating.easy,
+          reviewDateTime: reviewDateTime);
+      final previousStability = card.stability!;
+      expect(previousStability, closeTo(16.1507, 0.0001));
+
+      (card: card, reviewLog: _) = scheduler.reviewCard(card, Rating.hard,
+          reviewDateTime: DateTime.utc(2026, 3, 2, 12));
+
+      expect(card.stability, greaterThanOrEqualTo(previousStability));
+      expect(card.stability, closeTo(16.1507, 0.0001));
+    });
+
+    test('test_same_day_hard_after_good_in_learning_keeps_stability_c12',
+        () async {
+      // C12: good@2026-03-02T10:00Z -> hard@2026-03-02T10:30Z (same day,
+      // learning state). S must hold at the initial Good stability 3.2602
+      // (floor semantics), not drop to ~1.66.
+      final scheduler = Scheduler();
+      final reviewDateTime = DateTime.utc(2026, 3, 2, 10);
+      var card = await Card.create();
+      (card: card, reviewLog: _) = scheduler.reviewCard(card, Rating.good,
+          reviewDateTime: reviewDateTime);
+      final previousStability = card.stability!;
+      expect(previousStability, closeTo(3.2602, 0.0001));
+
+      (card: card, reviewLog: _) = scheduler.reviewCard(card, Rating.hard,
+          reviewDateTime: DateTime.utc(2026, 3, 2, 10, 30));
+
+      expect(card.stability, greaterThanOrEqualTo(previousStability));
+      expect(card.stability, closeTo(3.2602, 0.0001));
+    });
+
     test('test_scheduler_parameter_validation', () async {
       // initializing a Scheduler object with valid parameters works
       final goodParameters = defaultParameters;
