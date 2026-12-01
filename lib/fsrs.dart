@@ -896,7 +896,7 @@ class Scheduler {
         math.exp(parameters[17] * (rating.value - 3 + parameters[18])) *
             math.pow(stability, -parameters[19]);
 
-    if ([Rating.good, Rating.easy].contains(rating)) {
+    if ([Rating.hard, Rating.good, Rating.easy].contains(rating)) {
       shortTermStabilityIncrease = math.max(shortTermStabilityIncrease, 1.0);
     }
 
