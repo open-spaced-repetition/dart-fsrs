@@ -6,88 +6,28 @@
 ///   Card: Represents a flashcard in the FSRS system.
 ///   ReviewLog: Represents the log entry of a Card that has been reviewed.
 ///   Scheduler: The FSRS spaced-repetition scheduler.
+///
+/// This package implements FSRS-7 (34 parameters, dual long-term/short-term
+/// stability). The model math lives in `src/fsrs7_model.dart`, ported from
+/// the reference implementation open-spaced-repetition/fsrs-rs.
 library;
 
 import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
-const defaultParameters = [
-  0.2172,
-  1.1771,
-  3.2602,
-  16.1507,
-  7.0114,
-  0.57,
-  2.0966,
-  0.0069,
-  1.5261,
-  0.112,
-  1.0178,
-  1.849,
-  0.1133,
-  0.3127,
-  2.2934,
-  0.2191,
-  3.0004,
-  0.7536,
-  0.3332,
-  0.1437,
-  0.2,
-];
+import 'src/fsrs7_model.dart';
 
-const stabilityMin = 0.001;
-const lowerBoundsParameters = [
-  stabilityMin,
-  stabilityMin,
-  stabilityMin,
-  stabilityMin,
-  1.0,
-  0.001,
-  0.001,
-  0.001,
-  0.0,
-  0.0,
-  0.001,
-  0.001,
-  0.001,
-  0.001,
-  0.0,
-  0.0,
-  1.0,
-  0.0,
-  0.0,
-  0.0,
-  0.1,
-];
-
-const initialStabilityMax = 100.0;
-const upperBoundsParameters = [
-  initialStabilityMax,
-  initialStabilityMax,
-  initialStabilityMax,
-  initialStabilityMax,
-  10.0,
-  4.0,
-  4.0,
-  0.75,
-  4.5,
-  0.8,
-  3.5,
-  5.0,
-  0.25,
-  0.9,
-  4.0,
-  1.0,
-  6.0,
-  2.0,
-  2.0,
-  0.8,
-  0.8,
-];
-
-const minDifficulty = 1.0;
-const maxDifficulty = 10.0;
+export 'src/fsrs7_model.dart'
+    show
+        defaultParameters,
+        lowerBoundsParameters,
+        upperBoundsParameters,
+        stabilityMin,
+        stabilityMax,
+        initialStabilityMax,
+        minDifficulty,
+        maxDifficulty;
 
 const fuzzRanges = [
   {
@@ -180,7 +120,16 @@ class Card {
   int? step;
 
   /// Core mathematical parameter used for future scheduling.
+  ///
+  /// In FSRS-7 this is the long-term stability (S_long).
   double? stability;
+
+  /// Core mathematical parameter used for future scheduling.
+  ///
+  /// In FSRS-7 this is the short-term stability (S_short; called
+  /// `stability_fast` in fsrs-rs). It is null for new cards and defaults to
+  /// [stability] when a card serialized by an older (FSRS-6) version is read.
+  double? stabilityShort;
 
   /// Core mathematical parameter used for future scheduling.
   double? difficulty;
@@ -197,6 +146,7 @@ class Card {
     this.state = State.learning,
     this.step,
     this.stability,
+    this.stabilityShort,
     this.difficulty,
     DateTime? due,
     this.lastReview,
@@ -215,6 +165,7 @@ class Card {
     State state = State.learning,
     int? step,
     double? stability,
+    double? stabilityShort,
     double? difficulty,
     DateTime? due,
     DateTime? lastReview,
@@ -230,6 +181,7 @@ class Card {
       state: state,
       step: step,
       stability: stability,
+      stabilityShort: stabilityShort,
       difficulty: difficulty,
       due: due,
       lastReview: lastReview,
@@ -243,6 +195,7 @@ class Card {
         'state: $state, '
         'step: $step, '
         'stability: $stability, '
+        'stabilityShort: $stabilityShort, '
         'difficulty: $difficulty, '
         'due: $due, '
         'lastReview: $lastReview)';
@@ -256,6 +209,7 @@ class Card {
         other.state == state &&
         other.step == step &&
         other.stability == stability &&
+        other.stabilityShort == stabilityShort &&
         other.difficulty == difficulty &&
         other.due == due &&
         other.lastReview == lastReview;
@@ -263,8 +217,8 @@ class Card {
 
   @override
   int get hashCode {
-    return Object.hash(
-        cardId, state, step, stability, difficulty, due, lastReview);
+    return Object.hash(cardId, state, step, stability, stabilityShort,
+        difficulty, due, lastReview);
   }
 
   /// Returns a JSON-serializable Map representation of the Card object.
@@ -276,6 +230,7 @@ class Card {
       'state': state.value,
       'step': step,
       'stability': stability,
+      'stabilityShort': stabilityShort,
       'difficulty': difficulty,
       'due': due.toIso8601String(),
       'lastReview': lastReview?.toIso8601String(),
@@ -285,12 +240,17 @@ class Card {
   /// {@macro fsrs.card}
   ///
   /// Creates a Card object from an existing Map.
+  ///
+  /// Maps written by older (FSRS-6) versions have no 'stabilityShort' key;
+  /// the field stays null and is treated as equal to [stability] by the
+  /// scheduler.
   static Card fromMap(Map<String, dynamic> sourceMap) {
     return Card(
       cardId: sourceMap['cardId'] as int,
       state: State.fromValue(sourceMap['state'] as int),
       step: sourceMap['step'] as int?,
       stability: sourceMap['stability'] as double?,
+      stabilityShort: sourceMap['stabilityShort'] as double?,
       difficulty: sourceMap['difficulty'] as double?,
       due: DateTime.parse(sourceMap['due'] as String),
       lastReview: sourceMap['lastReview'] != null
@@ -307,6 +267,7 @@ class Card {
     State? state,
     int? step,
     double? stability,
+    double? stabilityShort,
     double? difficulty,
     DateTime? due,
     DateTime? lastReview,
@@ -316,6 +277,7 @@ class Card {
       state: state ?? this.state,
       step: step ?? this.step,
       stability: stability ?? this.stability,
+      stabilityShort: stabilityShort ?? this.stabilityShort,
       difficulty: difficulty ?? this.difficulty,
       due: due ?? this.due,
       lastReview: lastReview ?? this.lastReview,
@@ -420,8 +382,7 @@ class Scheduler {
   /// Whether to apply a small amount of random 'fuzz' to calculated intervals.
   final bool enableFuzzing;
 
-  late final double _decay;
-  late final double _factor;
+  late final Fsrs7Model _model;
 
   late math.Random _fuzzRandom;
 
@@ -439,11 +400,7 @@ class Scheduler {
     this.maximumInterval = 36500,
     this.enableFuzzing = true,
   }) : parameters = List<double>.from(parameters) {
-    _validateParameters(this.parameters);
-
-    _decay = -this.parameters[20];
-    _factor = math.pow(0.9, 1 / _decay) - 1;
-
+    _model = Fsrs7Model(this.parameters);
     _fuzzRandom = math.Random();
   }
 
@@ -481,30 +438,19 @@ class Scheduler {
     return scheduler;
   }
 
-  void _validateParameters(List<double> parameters) {
-    if (parameters.length != lowerBoundsParameters.length) {
-      throw ArgumentError(
-          'Expected ${lowerBoundsParameters.length} parameters, got ${parameters.length}.');
-    }
-
-    final errorMessages = <String>[];
-    for (int i = 0; i < parameters.length; i++) {
-      final parameter = parameters[i];
-      final lowerBound = lowerBoundsParameters[i];
-      final upperBound = upperBoundsParameters[i];
-
-      if (!(lowerBound <= parameter && parameter <= upperBound)) {
-        final errorMessage =
-            'parameters[$i] = $parameter is out of bounds: ($lowerBound, $upperBound)';
-        errorMessages.add(errorMessage);
-      }
-    }
-
-    if (errorMessages.isNotEmpty) {
-      throw ArgumentError('One or more parameters are out of bounds:\n'
-          '${errorMessages.join('\n')}');
-    }
+  /// Fractional days between two datetimes, never negative. FSRS-7 is
+  /// designed for fractional interval lengths, so same-day reviews are
+  /// modeled through the same forgetting curve instead of a separate
+  /// short-term formula.
+  static double _elapsedDays(DateTime start, DateTime end) {
+    return math.max(0.0,
+        end.difference(start).inMicroseconds / Duration.microsecondsPerDay);
   }
+
+  /// The card's effective short-term stability: [Card.stabilityShort], or
+  /// [Card.stability] for cards serialized by older (FSRS-6) versions.
+  static double _effectiveStabilityShort(Card card) =>
+      card.stabilityShort ?? card.stability!;
 
   @override
   String toString() {
@@ -545,6 +491,10 @@ class Scheduler {
   ///
   /// The retrievability of a card is the predicted probability that the card is correctly recalled at the provided datetime.
   ///
+  /// In FSRS-7 this is the weighted combination of the long-term and
+  /// short-term forgetting curves, evaluated at the fractional number of days
+  /// since the card's last review.
+  ///
   /// Args:
   ///   - card: The card whose retrievability is to be calculated
   ///   - currentDateTime: The current date and time
@@ -552,17 +502,21 @@ class Scheduler {
   /// Returns:
   ///   - The retrievability of the Card object.
   double getCardRetrievability(Card card, {DateTime? currentDateTime}) {
-    if (card.lastReview == null) {
+    if (card.lastReview == null ||
+        card.stability == null ||
+        card.difficulty == null) {
       return 0;
     }
 
     currentDateTime ??= DateTime.now().toUtc();
-    final elapsedDays =
-        math.max(0, currentDateTime.difference(card.lastReview!).inDays);
+    final elapsedDays = _elapsedDays(card.lastReview!, currentDateTime);
 
-    return math
-        .pow(1 + _factor * elapsedDays / card.stability!, _decay)
-        .toDouble();
+    return _model.forgettingCurve(
+      elapsedDays,
+      card.stability!,
+      _effectiveStabilityShort(card),
+      card.difficulty!,
+    );
   }
 
   /// Reviews a card with a given rating at a given time for a specified duration.
@@ -592,40 +546,11 @@ class Scheduler {
 
     reviewDateTime ??= DateTime.now().toUtc();
 
-    final daysSinceLastReview = card.lastReview != null
-        ? reviewDateTime.difference(card.lastReview!).inDays
-        : null;
-
     Duration nextInterval;
 
     switch (card.state) {
       case State.learning:
-        // update the card's stability and difficulty
-        if (card.stability == null && card.difficulty == null) {
-          card.stability = _initialStability(rating);
-          card.difficulty = _initialDifficulty(rating);
-        } else if (daysSinceLastReview != null && daysSinceLastReview < 1) {
-          card.stability = _shortTermStability(
-            stability: card.stability!,
-            rating: rating,
-          );
-          card.difficulty = _nextDifficulty(
-            difficulty: card.difficulty!,
-            rating: rating,
-          );
-        } else {
-          card.stability = _nextStability(
-            difficulty: card.difficulty!,
-            stability: card.stability!,
-            retrievability:
-                getCardRetrievability(card, currentDateTime: reviewDateTime),
-            rating: rating,
-          );
-          card.difficulty = _nextDifficulty(
-            difficulty: card.difficulty!,
-            rating: rating,
-          );
-        }
+        _updateMemoryState(card, rating, reviewDateTime);
 
         // calculate the card's next interval
         // first if-clause handles edge case where the Card in the Learning state was previously
@@ -636,8 +561,7 @@ class Scheduler {
           card.state = State.review;
           card.step = null;
 
-          final nextIntervalDays = _nextInterval(stability: card.stability!);
-          nextInterval = Duration(days: nextIntervalDays);
+          nextInterval = Duration(days: _nextIntervalDays(card));
         } else {
           switch (rating) {
             case Rating.again:
@@ -661,9 +585,7 @@ class Scheduler {
                 card.state = State.review;
                 card.step = null;
 
-                final nextIntervalDays =
-                    _nextInterval(stability: card.stability!);
-                nextInterval = Duration(days: nextIntervalDays);
+                nextInterval = Duration(days: _nextIntervalDays(card));
               } else {
                 card.step = card.step! + 1;
                 nextInterval = learningSteps[card.step!];
@@ -674,44 +596,21 @@ class Scheduler {
               card.state = State.review;
               card.step = null;
 
-              final nextIntervalDays =
-                  _nextInterval(stability: card.stability!);
-              nextInterval = Duration(days: nextIntervalDays);
+              nextInterval = Duration(days: _nextIntervalDays(card));
               break;
           }
         }
         break;
 
       case State.review:
-        // update the card's stability and difficulty
-        if (daysSinceLastReview != null && daysSinceLastReview < 1) {
-          card.stability = _shortTermStability(
-            stability: card.stability!,
-            rating: rating,
-          );
-        } else {
-          card.stability = _nextStability(
-            difficulty: card.difficulty!,
-            stability: card.stability!,
-            retrievability:
-                getCardRetrievability(card, currentDateTime: reviewDateTime),
-            rating: rating,
-          );
-        }
-
-        card.difficulty = _nextDifficulty(
-          difficulty: card.difficulty!,
-          rating: rating,
-        );
+        _updateMemoryState(card, rating, reviewDateTime);
 
         // calculate the card's next interval
         switch (rating) {
           case Rating.again:
             // if there are no relearning steps (they were left blank)
             if (relearningSteps.isEmpty) {
-              final nextIntervalDays =
-                  _nextInterval(stability: card.stability!);
-              nextInterval = Duration(days: nextIntervalDays);
+              nextInterval = Duration(days: _nextIntervalDays(card));
             } else {
               card.state = State.relearning;
               card.step = 0;
@@ -719,34 +618,11 @@ class Scheduler {
             }
 
           case Rating.hard || Rating.good || Rating.easy:
-            final nextIntervalDays = _nextInterval(stability: card.stability!);
-            nextInterval = Duration(days: nextIntervalDays);
+            nextInterval = Duration(days: _nextIntervalDays(card));
         }
 
       case State.relearning:
-        // update the card's stability and difficulty
-        if (daysSinceLastReview != null && daysSinceLastReview < 1) {
-          card.stability = _shortTermStability(
-            stability: card.stability!,
-            rating: rating,
-          );
-          card.difficulty = _nextDifficulty(
-            difficulty: card.difficulty!,
-            rating: rating,
-          );
-        } else {
-          card.stability = _nextStability(
-            difficulty: card.difficulty!,
-            stability: card.stability!,
-            retrievability:
-                getCardRetrievability(card, currentDateTime: reviewDateTime),
-            rating: rating,
-          );
-          card.difficulty = _nextDifficulty(
-            difficulty: card.difficulty!,
-            rating: rating,
-          );
-        }
+        _updateMemoryState(card, rating, reviewDateTime);
 
         // calculate the card's next interval
         // first if-clause handles edge case where the Card in the Relearning state was previously
@@ -757,8 +633,7 @@ class Scheduler {
           card.state = State.review;
           card.step = null;
 
-          final nextIntervalDays = _nextInterval(stability: card.stability!);
-          nextInterval = Duration(days: nextIntervalDays);
+          nextInterval = Duration(days: _nextIntervalDays(card));
         } else {
           switch (rating) {
             case Rating.again:
@@ -782,9 +657,7 @@ class Scheduler {
                 card.state = State.review;
                 card.step = null;
 
-                final nextIntervalDays =
-                    _nextInterval(stability: card.stability!);
-                nextInterval = Duration(days: nextIntervalDays);
+                nextInterval = Duration(days: _nextIntervalDays(card));
               } else {
                 card.step = card.step! + 1;
                 nextInterval = relearningSteps[card.step!];
@@ -794,9 +667,7 @@ class Scheduler {
               card.state = State.review;
               card.step = null;
 
-              final nextIntervalDays =
-                  _nextInterval(stability: card.stability!);
-              nextInterval = Duration(days: nextIntervalDays);
+              nextInterval = Duration(days: _nextIntervalDays(card));
           }
         }
     }
@@ -850,151 +721,55 @@ class Scheduler {
     );
   }
 
-  double _clampDifficulty(double difficulty) {
-    return difficulty.clamp(minDifficulty, maxDifficulty);
+  /// Updates the card's memory state (S_long, S_short, D) for a review.
+  ///
+  /// The first review initializes the state from the rating; every later
+  /// review runs the unified FSRS-7 update at the fractional number of days
+  /// since the last review (same-day reviews included — FSRS-7 has no
+  /// separate short-term formula).
+  void _updateMemoryState(Card card, Rating rating, DateTime reviewDateTime) {
+    if (card.stability == null || card.difficulty == null) {
+      final initial = _model.initialMemoryState(rating.value);
+      card.stability = initial.stability;
+      card.stabilityShort = initial.stabilityShort;
+      card.difficulty = initial.difficulty;
+      return;
+    }
+
+    final elapsedDays = card.lastReview != null
+        ? _elapsedDays(card.lastReview!, reviewDateTime)
+        : 0.0;
+    final next = _model.nextMemoryState(
+      stability: card.stability!,
+      stabilityShort: _effectiveStabilityShort(card),
+      difficulty: card.difficulty!,
+      elapsedDays: elapsedDays,
+      rating: rating.value,
+    );
+    card.stability = next.stability;
+    card.stabilityShort = next.stabilityShort;
+    card.difficulty = next.difficulty;
   }
 
-  double _clampStability(double stability) {
-    return math.max(stability, stabilityMin);
-  }
+  /// The card's next interval in whole days: the FSRS-7 iterative interval
+  /// solver's output, rounded, at least 1 day and at most [maximumInterval].
+  int _nextIntervalDays(Card card) {
+    final rawInterval = _model.nextInterval(
+      card.stability!,
+      _effectiveStabilityShort(card),
+      card.difficulty!,
+      desiredRetention,
+    );
 
-  double _initialStability(Rating rating) {
-    var initialStability = parameters[rating.value - 1];
-
-    initialStability = _clampStability(initialStability);
-
-    return initialStability;
-  }
-
-  double _initialDifficulty(Rating rating) {
-    var initialDifficulty =
-        parameters[4] - (math.exp(parameters[5] * (rating.value - 1))) + 1;
-
-    initialDifficulty = _clampDifficulty(initialDifficulty);
-
-    return initialDifficulty;
-  }
-
-  int _nextInterval({required double stability}) {
-    num nextInterval =
-        (stability / _factor) * (math.pow(desiredRetention, 1 / _decay) - 1);
-
-    nextInterval = nextInterval.round(); // intervals are full days
+    var days = rawInterval.round(); // intervals are full days
 
     // must be at least 1 day long
-    nextInterval = math.max(nextInterval, 1);
+    days = math.max(days, 1);
 
     // can not be longer than the maximum interval
-    nextInterval = math.min(nextInterval, maximumInterval);
+    days = math.min(days, maximumInterval);
 
-    return nextInterval.toInt();
-  }
-
-  double _shortTermStability(
-      {required double stability, required Rating rating}) {
-    var shortTermStabilityIncrease =
-        math.exp(parameters[17] * (rating.value - 3 + parameters[18])) *
-            math.pow(stability, -parameters[19]);
-
-    if ([Rating.good, Rating.easy].contains(rating)) {
-      shortTermStabilityIncrease = math.max(shortTermStabilityIncrease, 1.0);
-    }
-
-    var shortTermStability = stability * shortTermStabilityIncrease;
-
-    shortTermStability = _clampStability(shortTermStability);
-
-    return shortTermStability;
-  }
-
-  double _nextDifficulty({required double difficulty, required Rating rating}) {
-    double _linearDamping(
-        {required double deltaDifficulty, required double difficulty}) {
-      return (10.0 - difficulty) * deltaDifficulty / 9.0;
-    }
-
-    double _meanReversion({required double arg1, required double arg2}) {
-      return parameters[7] * arg1 + (1 - parameters[7]) * arg2;
-    }
-
-    final arg1 = _initialDifficulty(Rating.easy);
-
-    final deltaDifficulty = -(parameters[6] * (rating.value - 3));
-    final arg2 = difficulty +
-        _linearDamping(
-            deltaDifficulty: deltaDifficulty, difficulty: difficulty);
-
-    var nextDifficulty = _meanReversion(arg1: arg1, arg2: arg2);
-
-    nextDifficulty = _clampDifficulty(nextDifficulty);
-
-    return nextDifficulty;
-  }
-
-  double _nextStability({
-    required double difficulty,
-    required double stability,
-    required double retrievability,
-    required Rating rating,
-  }) {
-    double nextStability;
-
-    if (rating == Rating.again) {
-      nextStability = _nextForgetStability(
-        difficulty: difficulty,
-        stability: stability,
-        retrievability: retrievability,
-      );
-    } else {
-      nextStability = _nextRecallStability(
-        difficulty: difficulty,
-        stability: stability,
-        retrievability: retrievability,
-        rating: rating,
-      );
-    }
-
-    nextStability = _clampStability(nextStability);
-
-    return nextStability;
-  }
-
-  double _nextForgetStability({
-    required double difficulty,
-    required double stability,
-    required double retrievability,
-  }) {
-    final nextForgetStabilityLongTermParams = parameters[11] *
-        math.pow(difficulty, -parameters[12]) *
-        (math.pow((stability + 1), (parameters[13])) - 1) *
-        math.exp((1 - retrievability) * parameters[14]);
-
-    final nextForgetStabilityShortTermParams =
-        stability / math.exp(parameters[17] * parameters[18]);
-
-    return math.min(
-      nextForgetStabilityLongTermParams,
-      nextForgetStabilityShortTermParams,
-    );
-  }
-
-  double _nextRecallStability({
-    required double difficulty,
-    required double stability,
-    required double retrievability,
-    required Rating rating,
-  }) {
-    final hardPenalty = rating == Rating.hard ? parameters[15] : 1.0;
-    final easyBonus = rating == Rating.easy ? parameters[16] : 1.0;
-
-    return stability *
-        (1 +
-            math.exp(parameters[8]) *
-                (11 - difficulty) *
-                math.pow(stability, -parameters[9]) *
-                (math.exp((1 - retrievability) * parameters[10]) - 1) *
-                hardPenalty *
-                easyBonus);
+    return days;
   }
 
   /// Takes the current calculated interval and adds a small amount of random fuzz to it.
