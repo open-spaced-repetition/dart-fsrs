@@ -41,18 +41,18 @@ void main() {
 
       expect(ivlHistory, [
         0,
-        4,
-        14,
-        45,
-        135,
-        372,
-        0,
-        0,
-        2,
-        5,
         10,
-        20,
-        40,
+        43,
+        143,
+        445,
+        1331,
+        0,
+        0,
+        1,
+        2,
+        3,
+        6,
+        10,
       ]);
     });
 
@@ -100,8 +100,10 @@ void main() {
       (card: card, reviewLog: _) = scheduler.reviewCard(card, Rating.good,
           reviewDateTime: reviewDateTime);
 
-      expect(card.stability, closeTo(49.4472, 0.0001));
-      expect(card.difficulty, closeTo(6.8271, 0.0001));
+      // Expected values cross-validated against fsrs-rs (FSRS-7 reference).
+      expect(card.stability, closeTo(25.9887, 0.001));
+      expect(card.stabilityShort, closeTo(700.5589, 0.1));
+      expect(card.difficulty, closeTo(5.8211, 0.001));
     });
 
     test('test_repeat_default_arg', () async {
@@ -189,6 +191,39 @@ void main() {
       expect(card.toMap(), isNot(reviewedCard.toMap()));
     });
 
+    test('test_Card_serialize_legacy_map_without_stabilityShort', () async {
+      final scheduler = Scheduler(enableFuzzing: false);
+      var card = await Card.create();
+      (card: card, reviewLog: _) = scheduler.reviewCard(card, Rating.good,
+          reviewDateTime: DateTime.utc(2022, 11, 29, 12, 30));
+      expect(card.stabilityShort, isNotNull);
+
+      // stabilityShort survives a serialization round-trip
+      final copied = Card.fromMap(card.toMap());
+      expect(copied.stabilityShort, card.stabilityShort);
+      expect(copied, card);
+
+      // a map written by an older (FSRS-6) version has no stabilityShort key
+      final legacyMap = Map<String, dynamic>.from(card.toMap())
+        ..remove('stabilityShort');
+      final legacyCard = Card.fromMap(legacyMap);
+      expect(legacyCard.stabilityShort, isNull);
+      expect(legacyCard.stability, card.stability);
+
+      // the scheduler still handles legacy cards, defaulting the missing
+      // short-term stability to the long-term stability
+      final now = DateTime.utc(2022, 11, 30, 12, 30);
+      expect(scheduler.getCardRetrievability(legacyCard, currentDateTime: now),
+          inInclusiveRange(0, 1));
+      final reviewed = scheduler
+          .reviewCard(legacyCard, Rating.good, reviewDateTime: now)
+          .card;
+      expect(reviewed.stability, greaterThanOrEqualTo(stabilityMin));
+      expect(reviewed.stabilityShort, isNotNull);
+      expect(
+          reviewed.difficulty, inInclusiveRange(minDifficulty, maxDifficulty));
+    });
+
     test('test_ReviewLog_serialize', () async {
       final scheduler = Scheduler();
       var card = await Card.create();
@@ -262,43 +297,56 @@ void main() {
 
       expect(ivlHistory, [
         0,
-        4,
-        14,
-        45,
-        135,
-        372,
-        0,
-        0,
-        2,
-        5,
         10,
-        20,
-        40,
+        43,
+        143,
+        445,
+        1331,
+        0,
+        0,
+        1,
+        2,
+        3,
+        6,
+        10,
       ]);
 
       // initialize another scheduler and verify parameters are properly set
       const parameters2 = [
-        0.1456,
-        0.4186,
-        1.1104,
-        4.1315,
-        5.2417,
-        1.3098,
-        0.8975,
-        0.0010,
-        1.5674,
-        0.0567,
-        0.9661,
-        2.0275,
-        0.1592,
-        0.2446,
-        1.5071,
-        0.2272,
-        2.8755,
-        1.234,
-        0.56789,
-        0.1437,
         0.2,
+        2.5,
+        4.5,
+        12.5,
+        5.5,
+        0.7,
+        1.5,
+        2.1,
+        0.1,
+        1.5,
+        0.8,
+        0.7,
+        0.9,
+        0.5,
+        1.2,
+        1.5,
+        0.8,
+        4.0,
+        0.5,
+        0.1,
+        2.0,
+        0.7,
+        1.2,
+        0.2,
+        0.1,
+        0.5,
+        0.9,
+        0.2,
+        0.8,
+        0.1,
+        0.6,
+        0.4,
+        0.5,
+        0.3,
       ];
       const desiredRetention2 = 0.85;
       const maximumInterval2 = 3650;
@@ -508,41 +556,50 @@ void main() {
     });
 
     test('test_fuzz', () async {
-      // Note: Dart's Random may not produce the same sequence as Python's.
-      // The goal is to verify that fuzzing introduces variability.
+      // Fuzzing must keep a review-state interval inside the fuzz range of
+      // the unfuzzed interval, and be deterministic for a given seed.
+      final reviewTime = DateTime.utc(2022, 11, 29, 12, 30);
+      Card makeCard() => Card(
+            cardId: 1,
+            state: State.review,
+            stability: 20,
+            stabilityShort: 9,
+            difficulty: 6.5,
+            due: reviewTime,
+            lastReview: reviewTime,
+          );
 
-      // seed 1
-      var scheduler = Scheduler.customRandom(Random(42));
-      var card = await Card.create();
-      (card: card, reviewLog: _) = scheduler.reviewCard(card, Rating.good,
-          reviewDateTime: DateTime.now().toUtc());
-      (card: card, reviewLog: _) =
-          scheduler.reviewCard(card, Rating.good, reviewDateTime: card.due);
-      var prevDue = card.due;
-      (card: card, reviewLog: _) =
-          scheduler.reviewCard(card, Rating.good, reviewDateTime: card.due);
-      var interval = card.due.difference(prevDue);
+      int intervalOf(Scheduler scheduler) {
+        final card = scheduler
+            .reviewCard(makeCard(), Rating.good,
+                reviewDateTime: reviewTime.add(const Duration(days: 10)))
+            .card;
+        return card.due.difference(card.lastReview!).inDays;
+      }
 
-      expect(interval.inDays, 13);
+      final unfuzzed = intervalOf(Scheduler(enableFuzzing: false));
+      expect(unfuzzed, greaterThanOrEqualTo(3)); // fuzz applies above 2.5 days
 
-      // seed 2
-      scheduler = Scheduler.customRandom(Random(12345));
-      card = await Card.create();
-      (card: card, reviewLog: _) = scheduler.reviewCard(card, Rating.good,
-          reviewDateTime: DateTime.now().toUtc());
-      (card: card, reviewLog: _) =
-          scheduler.reviewCard(card, Rating.good, reviewDateTime: card.due);
-      prevDue = card.due;
-      (card: card, reviewLog: _) =
-          scheduler.reviewCard(card, Rating.good, reviewDateTime: card.due);
-      interval = card.due.difference(prevDue);
+      // The expected fuzz range, derived from the package's fuzzRanges policy.
+      var delta = 1.0;
+      for (final range in fuzzRanges) {
+        delta += range['factor']! *
+            max(min(unfuzzed, range['end']!) - range['start']!, 0.0);
+      }
+      final minIvL = max(2, (unfuzzed - delta).round());
+      final maxIvL = min((unfuzzed + delta).round(), 36500);
 
-      // This is the original code from the Python version, but given that
-      // Python and Dart have different random number generation behavior,
-      // the expected value may not match exactly.
-      // expect(interval.inDays, 12);
-      // Adjusting the expected value based on the Dart random behavior.
-      expect(interval.inDays, 21);
+      final results = <int>{};
+      for (final seed in [42, 12345, 7, 99, 2024]) {
+        final fuzzed = intervalOf(Scheduler.customRandom(Random(seed)));
+        expect(fuzzed, inInclusiveRange(minIvL, maxIvL),
+            reason: 'seed $seed outside the fuzz range of $unfuzzed days');
+        // same seed -> same fuzzed interval (deterministic)
+        expect(intervalOf(Scheduler.customRandom(Random(seed))), fuzzed);
+        results.add(fuzzed);
+      }
+      // fuzzing introduces variability across seeds
+      expect(results.length, greaterThan(1));
     });
 
     test('test_no_learning_steps', () async {
